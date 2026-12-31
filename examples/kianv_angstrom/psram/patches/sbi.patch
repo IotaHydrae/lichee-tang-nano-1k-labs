@@ -1,0 +1,136 @@
+--- kianv_angstrom_bios.ld
++++ kianv_angstrom_bios.ld
+@@ -5,11 +5,12 @@
+  */
+ 
+ #include "profile.h"
++#define SBI_BASE 0x805f0000
+ 
+ OUTPUT_ARCH(riscv)
+ ENTRY(_start)
+ SECTIONS {
+-    . = KIANV_BOARD_RAM_BASE;
++    . = SBI_BASE;
+     .text : { *(.text.entry) *(.text*) }
+     .rodata : { *(.rodata*) *(.srodata*) }
+     . = ALIGN(0x1000);
+@@ -21,6 +22,6 @@
+         . = ALIGN(4);
+         __bss_end = .;
+     }
+-    ASSERT(trap_vector == KIANV_BOARD_RAM_BASE + 0x40, "Incorrect machine vector")
+-    ASSERT(__bss_end <= KIANV_BOARD_RAM_BASE + 0xc000, "Firmware overlaps machine stack")
++    ASSERT(trap_vector == SBI_BASE + 0x40, "Incorrect machine vector")
++    ASSERT(__bss_end <= SBI_BASE + 0xc000, "Firmware overlaps machine stack")
+ }
+--- kianv_angstrom_bios_entry.S
++++ kianv_angstrom_bios_entry.S
+@@ -8,7 +8,7 @@
+     .globl _start
+ _start:
+ 
+-    li sp, PSRAM_BASE + 0x10000
++    li sp, 0x80600000
+     la t0, __bss_start
+     la t1, __bss_end
+ .Lclear_bss:
+--- kianv_angstrom_sv32.c
++++ kianv_angstrom_sv32.c
+@@ -8,7 +8,7 @@
+ enum { ROOT_LEVEL = 1, LAST_LEVEL = 0 };
+ 
+ static const unsigned romfs_base = KIANV_BOARD_NOR_BASE + 0x00400000u;
+-static const unsigned romfs_end = KIANV_BOARD_NOR_BASE + 0x00700000u;
++static const unsigned romfs_end = KIANV_BOARD_NOR_BASE + 0x00600000u;
+ 
+ static int is_context_ram(unsigned ppn)
+ {
+@@ -39,11 +39,14 @@
+         ppn = satp & SATP_PPN_MASK;
+         unsigned level = ROOT_LEVEL;
+         for (;;) {
+-            if (!is_context_ram(ppn))
++            unsigned table_pa = ppn << PAGE_SHIFT;
++            // Validate the exact address used for the physical memory read.
++            __asm__ volatile ("" : "+r" (table_pa));
++            if (ppn >= (1u << 20) || table_pa < SV32_RAM_BASE || table_pa >= SV32_RAM_END)
+                 return access_fault;
+ 
+             unsigned index = level ? va >> MEGAPAGE_SHIFT : (va >> PAGE_SHIFT) & VPN_MASK;
+-            volatile unsigned *slot = (volatile unsigned *)(ppn << PAGE_SHIFT) + index;
++            volatile unsigned *slot = (volatile unsigned *)table_pa + index;
+             unsigned pte = *slot;
+             if (!(pte & PTE_V) || (pte & (PTE_R | PTE_W)) == PTE_W)
+                 return page_fault;
+--- kianv_angstrom_sv32.h
++++ kianv_angstrom_sv32.h
+@@ -6,7 +6,7 @@
+ 
+ #include "kianv_angstrom_abi.h"
+ 
+-#define SV32_RAM_BASE (KIANV_BOARD_RAM_BASE + 0x00100000)
++#define SV32_RAM_BASE PSRAM_BASE
+ #define SV32_RAM_END  (KIANV_BOARD_RAM_BASE + KIANV_BOARD_RAM_BYTES)
+ 
+ #define SV32_FETCH 0
+--- kianv_angstrom_trap.c
++++ kianv_angstrom_trap.c
+@@ -230,10 +230,36 @@
+     return 0;
+ }
+ 
++static void trace_hex(unsigned value)
++{
++    for (unsigned shift = 32; shift; ) {
++        shift -= 4;
++        unsigned digit = (value >> shift) & 15;
++        sbi_console_putchar(digit < 10 ? '0' + digit : 'a' + digit - 10);
++    }
++    sbi_console_putchar(' ');
++}
++
++static void trace_trap(char stage, unsigned cause, unsigned pc, unsigned tval)
++{
++    sbi_console_putchar(stage);
++    trace_hex(cause);
++    trace_hex(pc);
++    trace_hex(tval);
++    trace_hex(supervisor_state.stvec);
++    trace_hex(supervisor_state.satp);
++    sbi_console_putchar(10);
++}
++
+ unsigned handle_trap(unsigned pc, unsigned tval)
+ {
+     struct supervisor *state = &supervisor_state;
+     unsigned cause = MACHINE_CONTROL(MACHINE_TRAP_CAUSE_OFFSET), next = pc, flags = 0;
++    static unsigned first, unexpected;
++    if (first < 20) {
++        ++first;
++        trace_trap('T', cause, pc, tval);
++    }
+     if (cause >= MACHINE_TLB_FETCH_MISS && cause <= MACHINE_TLB_STORE_MISS) {
+         unsigned translation;
+         cause = sv32_walk(state->satp, state->sstatus,
+@@ -254,6 +280,10 @@
+         cause = (1u << SCAUSE_INTERRUPT_SHIFT) | SUPERVISOR_TIMER_IRQ;
+     }
+ 
++    if (unexpected < 12) {
++        ++unexpected;
++        trace_trap('E', cause, pc, tval);
++    }
+     state->sepc = pc;
+     state->scause = cause;
+     state->stval = tval;
+--- profile.h
++++ profile.h
+@@ -5,7 +5,7 @@
+ #pragma once
+ 
+ // Keep these board values as integer literals for the RTL include.
+-#define KIANV_BOARD_CLK_HZ        13500000
++#define KIANV_BOARD_CLK_HZ        6750000
+ #define KIANV_BOARD_DATAPATH_WIDTH 2
+ #define KIANV_BOARD_UART_BAUD     115200
+ #define KIANV_BOARD_UART_BASE     0x10000000

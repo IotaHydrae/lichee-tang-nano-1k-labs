@@ -101,3 +101,5 @@ image: $(UPSTREAM)/boards/common/rtl.mk
 	$(MAKE) -C "$(UPSTREAM)" BOARD=icestick CROSS="$(CROSS)" JOBS="$(JOBS)" build/pmod-nor.bin
 	cp "$(UPSTREAM)/build/pmod-nor.bin" "$(BUILD)/tangnano1k-nor.bin.tmp"
 	mv "$(BUILD)/tangnano1k-nor.bin.tmp" "$(BUILD)/tangnano1k-nor.bin"
+
+include psram/Makefile

@@ -1,0 +1,88 @@
+// KianV Angstroem
+// Copyright (c) 2026 Hirosh Dabui
+// SPDX-License-Identifier: Apache-2.0
+
+/dts-v1/;
+
+#include "profile.h"
+
+/ {
+	model = "KianV Tang Nano 1K with LY68L6400 and JTAG-loaded Linux";
+	compatible = "sipeed,tangnano1k", "kianv,hx1k";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		/* Use jiffies for timekeeping on the slow CPU. The hardware
+		 * timer still provides the 12 Hz tick interrupts. */
+		bootargs = "earlycon=sbi console=hvc0 loglevel=6 root=mtd:rootfs rootfstype=romfs ro init=/init clocksource=jiffies";
+	};
+
+	memory@KIANV_BOARD_RAM_BASE {
+		device_type = "memory";
+		reg = <KIANV_BOARD_RAM_BASE KIANV_BOARD_RAM_BYTES>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		sbi@805f0000 {
+			reg = <0x805f0000 0x00010000>;
+		};
+
+		rootfs@80600000 {
+			reg = <0x80600000 0x00120000>;
+		};
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		timebase-frequency = <(KIANV_BOARD_CLK_HZ / 64)>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "kianv,angstrom", "riscv";
+			riscv,isa = "rv32ima_zicsr_zifencei";
+			riscv,isa-base = "rv32i";
+			riscv,isa-extensions = "i", "m", "a", "zicsr", "zifencei";
+			mmu-type = "riscv,sv32";
+
+			interrupt-controller {
+				compatible = "riscv,cpu-intc";
+				interrupt-controller;
+				#interrupt-cells = <1>;
+				#address-cells = <0>;
+			};
+		};
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		flash@KIANV_ROMFS_UNIT_ADDR {
+			compatible = "mtd-rom";
+			reg = <(KIANV_BOARD_NOR_BASE + 0x00400000) 0x00200000>;
+			bank-width = <4>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "rootfs";
+					reg = <0x00000000 0x00200000>;
+					read-only;
+				};
+			};
+		};
+	};
+};

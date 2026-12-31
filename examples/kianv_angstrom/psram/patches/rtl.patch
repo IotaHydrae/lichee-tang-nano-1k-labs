@@ -1,0 +1,119 @@
+--- debug_cpu.sv
++++ debug_cpu.sv
+@@ -19,6 +19,10 @@
+     input logic timer_irq_i,
+     input logic [31:0] rdata_i,
+     output logic machine_mode_o,
++    output wire [31:0] debug_pc, debug_address, debug_insn,
++    output wire [4:0] debug_cause,
++    output wire [3:0] debug_state,
++    output wire debug_machine,
+     output logic halted_o,
+     output logic reboot_req_o
+ );
+@@ -37,6 +41,13 @@
+   logic [DATAPATH_WIDTH-1:0] read_slice, alu_result;
+   kianv_angstrom_pkg::imm_src_t imm_src;
+   logic legal;
++
++  assign debug_pc = pc;
++  assign debug_address = paddr_o;
++  assign debug_insn = insn;
++  assign debug_cause = trap_cause;
++  assign debug_state = control.state;
++  assign debug_machine = machine_mode_o;
+ 
+   localparam logic [31:0] CONTROL_BASE = 32'h0300_0000;
+   localparam logic [1:0] ACCESS_FETCH = 0, ACCESS_LOAD = 1, ACCESS_STORE = 2;
+--- debug_uart.sv
++++ debug_uart.sv
+@@ -148,12 +148,12 @@
+     line_status[7] = config_miso_i;
+     line_status[6] = tx_empty;
+     line_status[5] = tx_empty;
+-    line_status[3] = rx_framing_error;
+-    line_status[1] = rx_overrun;
+-    line_status[0] = rx_data_ready;
++    
++    
++    
+ 
+     rdata_o = '0;
+     if (status_selected) rdata_o[7:0] = line_status;
+-    else rdata_o[7:0] = rx_head ? rx_slots[1] : rx_slots[0];
++
+   end
+ endmodule
+--- soc_address_map.sv
++++ soc_address_map.sv
+@@ -5,6 +5,7 @@
+ module soc_address_map #(
+     parameter bit SECOND_PSRAM = 1,
+     parameter bit BOOT_NOR = 1,
++    parameter bit PSRAM_BOOT = 0,
+     parameter logic [31:0] UART_BASE     = 32'h1000_0000, // 32 B aligned
+     parameter logic [31:0] MTIMECMP_BASE = 32'h0200_4000, // 8 B aligned
+     parameter logic [31:0] MTIME_BASE    = 32'h0200_bff8, // 8 B aligned
+@@ -50,9 +51,12 @@
+   wire nor_chip = (NOR_BASE[31] != RAM_BASE[31])
+       ? (paddr_i[31] == NOR_BASE[31]) : in_nor_range;
+   wire chip_addr_bit23 = paddr_i[23] ^ (in_nor_range && NOR_BASE[23]);
++  wire romfs_alias = PSRAM_BOOT && !fetch_i && !write_i &&
++                     paddr_i[31:21] == 11'h102;
+   assign chip_addr_o = {BOOT_NOR && (xip_overlay || nor_chip),
+-                       SECOND_PSRAM && chip_addr_bit23, paddr_i[22:0]};
+-  wire mapped_memory = nor_select_o || (ram_window && !xip_overlay);
++                       SECOND_PSRAM && chip_addr_bit23, paddr_i[22],
++                       paddr_i[21] || romfs_alias, paddr_i[20:0]};
++  wire mapped_memory = nor_select_o || romfs_alias || (ram_window && !xip_overlay);
+   assign cache_select_o = valid_i && mapped_memory;
+   assign access_fault_o = valid_i && !(mapped_memory || uart_select_o || timer_select_o);
+ endmodule
+--- debug_soc.sv
++++ debug_soc.sv
+@@ -9,6 +9,7 @@
+     parameter bit SECOND_PSRAM = 1,
+     parameter bit PSRAM_READ_EB = 0,
+     parameter bit BOOT_NOR = 1,
++    parameter bit PSRAM_BOOT = 0,
+     parameter integer BOOT_ROM_WORDS = 0,
+     parameter BOOT_ROM_HEX = "smoke.hex",
+     parameter integer MTIME_TAP_BIT = 16,
+@@ -22,6 +23,10 @@
+     input logic reset_n_i,
+     input logic rx_i,
+     output logic tx_o,
++    output wire [31:0] debug_pc, debug_address, debug_insn,
++    output wire [4:0] debug_cause,
++    output wire [3:0] debug_state,
++    output wire debug_machine,
+     output logic halted_o,
+     output logic sclk_en_o,
+     output logic mtime_tap_o,
+@@ -36,8 +41,8 @@
+     output logic [3:0] dq_oe_o
+ );
+ 
+-  localparam logic [31:0] BOOT_PC = NOR_BASE + 32'h0072_0000;
+-  localparam logic [31:0] TRAP_VECTOR = RAM_BASE + 32'h0000_0040;
++  localparam logic [31:0] BOOT_PC = PSRAM_BOOT ? 32'h805f_0000 : NOR_BASE + 32'h0072_0000;
++  localparam logic [31:0] TRAP_VECTOR = (PSRAM_BOOT ? BOOT_PC : RAM_BASE) + 32'h0000_0040;
+ 
+   logic valid, fetch, ready, access_fault, machine_mode;
+   logic [31:0] paddr, wdata, rdata;
+@@ -67,6 +72,7 @@
+       .rdata_i(rdata),
+       .machine_mode_o(machine_mode),
+       .halted_o(halted_o),
++      .debug_pc, .debug_address, .debug_insn, .debug_cause, .debug_state, .debug_machine,
+       .reboot_req_o(reboot_req_o)
+   );
+ 
+@@ -77,6 +83,7 @@
+       .RAM_BASE(RAM_BASE),
+       .SECOND_PSRAM(SECOND_PSRAM),
+       .BOOT_NOR(BOOT_NOR),
++      .PSRAM_BOOT(PSRAM_BOOT),
+       .NOR_BASE(NOR_BASE)
+   ) decode_address (
+       .valid_i(valid && !rom_select),

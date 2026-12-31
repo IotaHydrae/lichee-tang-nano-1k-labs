@@ -11,7 +11,7 @@ EXAMPLE ?= blink
 EXAMPLE_DIR := examples/$(EXAMPLE)
 
 ifeq ($(EXAMPLE),kianv_angstrom)
-KIANV_GOALS := all sim detect load smoke load-smoke image sim-linux
+KIANV_GOALS := all sim detect load smoke load-smoke image sim-linux psram psram-boot
 .PHONY: $(KIANV_GOALS) kianv
 $(KIANV_GOALS): kianv
 
