@@ -1,0 +1,49 @@
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+OSS_CAD_SUITE ?= $(CURDIR)/.tools/oss-cad-suite
+export PATH := $(OSS_CAD_SUITE)/bin:$(CURDIR)/.tools/bin:$(PATH)
+
+DEVICE := GW1NZ-LV1QN48C6/I5
+FAMILY := GW1NZ-1
+BOARD := tangnano1k
+EXAMPLE ?= blink
+EXAMPLE_DIR := examples/$(EXAMPLE)
+
+TOP := $(EXAMPLE)
+RTL := $(wildcard $(EXAMPLE_DIR)/rtl/*.v)
+CST := $(EXAMPLE_DIR)/constraints/tangnano1k.cst
+TESTBENCH := $(EXAMPLE_DIR)/sim/$(TOP)_tb.v
+BUILD := build
+BITSTREAM := $(BUILD)/$(TOP).fs
+
+.PHONY: all sim detect load
+
+all: $(BITSTREAM)
+
+$(BUILD):
+	mkdir -p "$@"
+
+$(BUILD)/$(TOP)-synth.json: $(RTL) Makefile | $(BUILD)
+	yosys -Q -q -l "$(BUILD)/$(TOP)-synth.log" \
+	    -p 'read_verilog $(RTL); synth_gowin -top $(TOP) -json $@'
+
+$(BUILD)/$(TOP)-routed.json: $(BUILD)/$(TOP)-synth.json $(CST) Makefile
+	nextpnr-himbaechel -q -l "$(BUILD)/$(TOP)-pnr.log" \
+	    --device $(DEVICE) --freq 27 --vopt cst=$(CST) \
+	    --json "$<" --write "$@" --report "$(BUILD)/$(TOP)-timing.json"
+
+$(BITSTREAM): $(BUILD)/$(TOP)-routed.json Makefile
+	gowin_pack -d $(FAMILY) -o "$@" "$<"
+
+$(BUILD)/$(TOP)_tb.vvp: $(RTL) $(TESTBENCH) Makefile | $(BUILD)
+	iverilog -g2012 -Wall -s $(TOP)_tb -o "$@" $(RTL) $(TESTBENCH)
+
+sim: $(BUILD)/$(TOP)_tb.vvp
+	vvp "$<"
+
+detect:
+	openFPGALoader --board $(BOARD) --detect
+
+load: $(BITSTREAM)
+	openFPGALoader --board $(BOARD) --write-sram "$<"

@@ -1,0 +1,10 @@
+// Tang Nano 1K (GW1NZ-LV1QN48C6/I5): 27 MHz oscillator and common-anode RGB LED.
+IO_LOC  "clk" 47;
+IO_PORT "clk" IO_TYPE=LVCMOS33;
+
+IO_LOC  "led_r_n" 9;
+IO_PORT "led_r_n" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_g_n" 11;
+IO_PORT "led_g_n" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_b_n" 10;
+IO_PORT "led_b_n" IO_TYPE=LVCMOS33 DRIVE=8;
