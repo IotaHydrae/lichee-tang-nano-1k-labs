@@ -1,0 +1,113 @@
+--- a/firmware/kianv_angstrom_abi.h
++++ b/firmware/kianv_angstrom_abi.h
+@@ -40,7 +40,10 @@
+ #define GPR_A7                       17
+ 
+ #define PSRAM_BASE                   KIANV_BOARD_RAM_BASE
+-#define LINUX_DTB_ADDRESS            (PSRAM_BASE + 0x00ff0000)
++#ifndef KIANV_BOARD_RAM_BYTES
++#define KIANV_BOARD_RAM_BYTES        0x01000000
++#endif
++#define LINUX_DTB_ADDRESS            (PSRAM_BASE + KIANV_BOARD_RAM_BYTES - 0x10000)
+ #define MTIME_ADDRESS                KIANV_BOARD_MTIME_BASE
+ #define MTIMECMP_ADDRESS             KIANV_BOARD_MTIMECMP_BASE
+ #define UART_BASE                    KIANV_BOARD_UART_BASE
+--- a/firmware/kianv_angstrom_sv32.h
++++ b/firmware/kianv_angstrom_sv32.h
+@@ -4,10 +4,10 @@
+ 
+ #pragma once
+ 
+-#include "profile.h"
++#include "kianv_angstrom_abi.h"
+ 
+ #define SV32_RAM_BASE (KIANV_BOARD_RAM_BASE + 0x00100000)
+-#define SV32_RAM_END  (KIANV_BOARD_RAM_BASE + 0x01000000)
++#define SV32_RAM_END  (KIANV_BOARD_RAM_BASE + KIANV_BOARD_RAM_BYTES)
+ 
+ #define SV32_FETCH 0
+ #define SV32_LOAD  1
+--- a/boards/icestick/profile.h
++++ b/boards/icestick/profile.h
+@@ -5,11 +5,12 @@
+ #pragma once
+ 
+ // Keep these board values as integer literals for the RTL include.
+-#define KIANV_BOARD_CLK_HZ        60000000
+-#define KIANV_BOARD_DATAPATH_WIDTH 8
++#define KIANV_BOARD_CLK_HZ        13500000
++#define KIANV_BOARD_DATAPATH_WIDTH 2
+ #define KIANV_BOARD_UART_BAUD     115200
+ #define KIANV_BOARD_UART_BASE     0x10000000
+ #define KIANV_BOARD_MTIMECMP_BASE 0x02004000
+ #define KIANV_BOARD_MTIME_BASE    0x0200bff8
+ #define KIANV_BOARD_RAM_BASE      0x80000000
++#define KIANV_BOARD_RAM_BYTES     0x00800000
+ #define KIANV_BOARD_NOR_BASE      0x20000000
+--- a/boards/icestick/icestick.dts
++++ b/boards/icestick/icestick.dts
+@@ -7,18 +7,20 @@
+ #include "profile.h"
+ 
+ / {
+-	model = "KianV iCEstick with Tiny Tapeout QSPI PMOD";
+-	compatible = "kianv,hx1k";
++	model = "KianV Tang Nano 1K with LY68L6400 and external QPI NOR";
++	compatible = "sipeed,tangnano1k", "kianv,hx1k";
+ 	#address-cells = <1>;
+ 	#size-cells = <1>;
+ 
+ 	chosen {
+-		bootargs = "earlycon=sbi console=hvc0 loglevel=8 root=mtd:rootfs rootfstype=romfs ro init=/init";
++		/* Use jiffies for timekeeping on the slow CPU. The hardware
++		 * timer still provides the 12 Hz tick interrupts. */
++		bootargs = "earlycon=sbi console=hvc0 loglevel=8 root=mtd:rootfs rootfstype=romfs ro init=/init clocksource=jiffies";
+ 	};
+ 
+ 	memory@KIANV_BOARD_RAM_BASE {
+ 		device_type = "memory";
+-		reg = <KIANV_BOARD_RAM_BASE 0x01000000>;
++		reg = <KIANV_BOARD_RAM_BASE KIANV_BOARD_RAM_BYTES>;
+ 	};
+ 
+ 	cpus {
+--- a/linux/kernel/hz30.patch
++++ b/linux/kernel/hz30.patch
+@@ -4,9 +4,13 @@
+ 
+ --- a/kernel/Kconfig.hz
+ +++ b/kernel/Kconfig.hz
+-@@ -19,0 +20,3 @@
++@@ -19,0 +20,6 @@
+++	config HZ_12
+++		bool "12 HZ"
+++
+ +	config HZ_30
+ +		bool "30 HZ"
+ +
+-@@ -52,0 +56 @@
++@@ -52,0 +59,2 @@
+++	default 12 if HZ_12
+ +	default 30 if HZ_30
+--- a/linux/kernel/kernel.config
++++ b/linux/kernel/kernel.config
+@@ -44,7 +44,7 @@
+ CONFIG_DEVTMPFS_MOUNT=y
+ CONFIG_SERIAL_EARLYCON_RISCV_SBI=y
+ CONFIG_HVC_RISCV_SBI=y
+-CONFIG_HZ_30=y
++CONFIG_HZ_12=y
+ CONFIG_JFFS2_FS=y
+ CONFIG_JFFS2_COMPRESSION_OPTIONS=y
+ CONFIG_JFFS2_RTIME=y
+--- a/linux/kernel/build-kernel.sh
++++ b/linux/kernel/build-kernel.sh
+@@ -40,7 +40,7 @@
+ export KCFLAGS='-D_ASM_RISCV_RUNTIME_CONST_H -include asm-generic/runtime-const.h'
+ options=(ARCH=riscv CROSS_COMPILE="$cross" LD=ld.lld riscv-march-y="$arch"
+          KBUILD_VMLINUX_LIBS="$runtime")
+-required=(MMU ARCH_RV32I HZ_30 HVC_RISCV_SBI MTD_ROM MTD_OF_PARTS ROMFS_FS JFFS2_FS SYSCTL)
++required=(MMU ARCH_RV32I HZ_12 HVC_RISCV_SBI MTD_ROM MTD_OF_PARTS ROMFS_FS JFFS2_FS SYSCTL)
+ if [[ -n "$extra_config" ]]; then
+     kernel_config="$PWD/$build_dir/kernel.config"
+     cat "$config_dir/kernel.config" "$extra_config" > "$kernel_config"

@@ -1,0 +1,9 @@
+strash
+&get -n
+&fraig -x
+&put
+dc2
+strash
+dch -f
+if -a -C 32 -F 3 -A 8
+mfs2 -W 4 -M 400 -e

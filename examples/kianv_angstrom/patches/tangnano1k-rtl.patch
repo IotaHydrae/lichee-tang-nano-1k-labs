@@ -1,0 +1,218 @@
+--- a/rtl/memory/qspi_memory_controller.sv
++++ b/rtl/memory/qspi_memory_controller.sv
+@@ -27,6 +27,8 @@
+     parameter bit RAM_QPI = 0,
+     parameter bit NOR_QPI = 0,
+     parameter bit QPI_READ_EB = 0,
++    parameter bit PSRAM_READ_EB = QPI_READ_EB,
++    parameter bit SECOND_PSRAM = 1,
+     parameter bit SPI_WRITES_BANK_A = 0,
+ 
+     parameter bit SPI_ONLY = 0,
+@@ -186,11 +188,12 @@
+   wire spi_read = SPI_ONLY && !addr_i[NOR_BIT] && !write;
+   wire insert_gap = PHASE_GAPS && !addr_i[NOR_BIT];
+ 
++  wire read_eb = addr_i[NOR_BIT] ? QPI_READ_EB : PSRAM_READ_EB;
+   wire nor_init = NOR_QPI && init_bank[1];
+ 
+   wire [1:0] last_init = nor_init || (SPI_WRITES_BANK_A && init_bank == 0) ?
+                           CONFIGURE_CHIP : LAST_INIT_STEP;
+-  localparam [1:0] LAST_CHIP = NOR_QPI ? 2 : 1;
++  localparam [1:0] LAST_CHIP = NOR_QPI ? 2 : (SECOND_PSRAM ? 1 : 0);
+ 
+   wire nor_parameters = nor_init && init_step == CONFIGURE_CHIP;
+   wire quad_cmd = initializing ? init_step == EXIT_QUAD || nor_parameters : qpi;
+@@ -213,7 +216,7 @@
+   always_comb begin
+     if (initializing) qpi_cmd = nor_init ? NOR_EXIT_QPI : RAM_EXIT_QPI;
+     else if (write) qpi_cmd = QPI_WRITE_CMD;
+-    else qpi_cmd = QPI_READ_EB ? QUAD_READ_CMD : QPI_READ_CMD;
++    else qpi_cmd = read_eb ? QUAD_READ_CMD : QPI_READ_CMD;
+   end
+ 
+   always_comb begin
+@@ -349,7 +352,7 @@
+               phase_count <= QUAD_WORD_LAST;
+               if (EXTRA_WRITE_SETUP) sclk_en <= 0;
+             end else begin
+-              phase_count <= qpi && !QPI_READ_EB ? QPI_DUMMY_LAST : EB_DUMMY_LAST;
++              phase_count <= qpi && !read_eb ? QPI_DUMMY_LAST : EB_DUMMY_LAST;
+             end
+             if (insert_gap) begin
+               sclk_en <= 0;
+@@ -393,7 +396,7 @@
+           if (initializing) begin
+             init_step <= init_step == last_init ? FIRST_INIT_STEP : init_step + 1'b1;
+             if (init_step == last_init) begin
+-              init_bank <= init_bank + 1'b1;
++              init_bank <= !SECOND_PSRAM && NOR_QPI ? 2'd2 : init_bank + 1'b1;
+               initializing <= init_bank != LAST_CHIP;
+             end
+           end
+--- a/rtl/soc/kianv_angstrom_soc.sv
++++ b/rtl/soc/kianv_angstrom_soc.sv
+@@ -6,6 +6,11 @@
+     parameter integer CLK_HZ = 60_000_000,
+     parameter integer DATAPATH_WIDTH = 8,
+     parameter integer UART_BAUD = 115200,
++    parameter bit SECOND_PSRAM = 1,
++    parameter bit PSRAM_READ_EB = 0,
++    parameter bit BOOT_NOR = 1,
++    parameter integer BOOT_ROM_WORDS = 0,
++    parameter BOOT_ROM_HEX = "smoke.hex",
+     parameter integer MTIME_TAP_BIT = 16,
+     parameter logic [31:0] UART_BASE     = 32'h1000_0000,
+     parameter logic [31:0] MTIMECMP_BASE = 32'h0200_4000,
+@@ -38,6 +43,8 @@
+   logic [31:0] paddr, wdata, rdata;
+   logic [3:0] wstrb;
+   logic timer_irq, startup_delay_done;
++  logic rom_select, rom_ready;
++  logic [31:0] rom_rdata;
+   logic uart_select, timer_select, cache_select, nor_select;
+   logic [24:0] chip_addr;
+   wire write = |wstrb;
+@@ -68,9 +75,11 @@
+       .MTIMECMP_BASE(MTIMECMP_BASE),
+       .MTIME_BASE(MTIME_BASE),
+       .RAM_BASE(RAM_BASE),
++      .SECOND_PSRAM(SECOND_PSRAM),
++      .BOOT_NOR(BOOT_NOR),
+       .NOR_BASE(NOR_BASE)
+   ) decode_address (
+-      .valid_i(valid),
++      .valid_i(valid && !rom_select),
+       .machine_mode_i(machine_mode),
+       .fetch_i(fetch),
+       .write_i(write),
+@@ -104,30 +113,60 @@
+       .tx_o(tx_o)
+   );
+ 
+-  localparam integer STARTUP_DELAY_BIT = 8;
+-  machine_timer #(
+-      .WIDTH(1),
+-      .STARTUP_DELAY_BIT(STARTUP_DELAY_BIT),
+-      .MTIME_TAP_BIT(MTIME_TAP_BIT),
+-      .MTIME_OFFSET(MTIME_BASE[15:0]),
+-      .MTIMECMP_OFFSET(MTIMECMP_BASE[15:0])
+-  ) timer (
+-      .clk_i(clk_i),
+-      .reset_n_i(reset_n_i),
+-      .valid_i(timer_select),
+-      .addr_i(paddr[15:0]),
+-      .wdata_i(wdata),
+-      .wstrb_i(wstrb),
+-      .rdata_o(timer_rdata),
+-      .ready_o(timer_ready),
+-      .timer_irq_o(timer_irq),
+-      .startup_delay_done_o(startup_delay_done),
+-      .mtime_tap_o(mtime_tap_o)
+-  );
+-
+-  assign ready = cache_ready || uart_select || timer_ready || access_fault;
++  if (BOOT_ROM_WORDS == 0) begin : boot_timer
++    machine_timer #(
++        .WIDTH(1),
++        .MTIME_TAP_BIT(MTIME_TAP_BIT),
++        .MTIME_OFFSET(MTIME_BASE[15:0]),
++        .MTIMECMP_OFFSET(MTIMECMP_BASE[15:0])
++    ) timer (
++        .clk_i(clk_i),
++        .reset_n_i(reset_n_i),
++        .valid_i(timer_select),
++        .addr_i(paddr[15:0]),
++        .wdata_i(wdata),
++        .wstrb_i(wstrb),
++        .rdata_o(timer_rdata),
++        .ready_o(timer_ready),
++        .timer_irq_o(timer_irq),
++        .startup_delay_done_o(startup_delay_done),
++        .mtime_tap_o(mtime_tap_o)
++    );
++  end else begin : rom_startup
++    // Wait at least 150 us before accessing the LY68L6400 after power-up.
++    localparam integer STARTUP_BIT = $clog2((CLK_HZ + 6_665) / 6_666);
++    logic [STARTUP_BIT:0] count;
++    always_ff @(posedge clk_i) begin
++      if (!reset_n_i) count <= 0;
++      else if (!count[STARTUP_BIT]) count <= count + 1'b1;
++    end
++    assign startup_delay_done = count[STARTUP_BIT];
++    assign mtime_tap_o = 0;
++    assign timer_irq = 0;
++    assign timer_rdata = 0;
++    assign timer_ready = timer_select;
++  end
++
++  if (BOOT_ROM_WORDS != 0) begin : smoke_rom
++    localparam integer ROM_ADDR_BITS = $clog2(BOOT_ROM_WORDS);
++    (* ram_style = "block" *) logic [31:0] rom [0:BOOT_ROM_WORDS-1];
++    initial $readmemh(BOOT_ROM_HEX, rom);
++
++    assign rom_select = valid && machine_mode && !write &&
++        paddr[31:ROM_ADDR_BITS+2] == BOOT_PC[31:ROM_ADDR_BITS+2];
++    always_ff @(posedge clk_i) begin
++      rom_ready <= reset_n_i && rom_select;
++      if (rom_select) rom_rdata <= rom[paddr[ROM_ADDR_BITS+1:2]];
++    end
++  end else begin : external_boot
++    assign rom_select = 0;
++    assign rom_ready = 0;
++    assign rom_rdata = 0;
++  end
++
++  assign ready = rom_ready || cache_ready || uart_select || timer_ready || access_fault;
+   always_comb begin
+-    rdata = cache_rdata;
++    rdata = rom_select ? rom_rdata : cache_rdata;
+     if (timer_select) rdata = timer_rdata;
+     if (uart_select) rdata = uart_rdata;
+   end
+@@ -157,7 +196,9 @@
+ 
+   qspi_memory_controller #(
+       .RAM_QPI(1),
+-      .NOR_QPI(1),
++      .SECOND_PSRAM(SECOND_PSRAM),
++      .PSRAM_READ_EB(PSRAM_READ_EB),
++      .NOR_QPI(BOOT_NOR),
+       .REGISTER_DQ(1),
+       .POWERUP_CYCLES(0)
+   ) memory_controller (
+--- a/rtl/soc/soc_address_map.sv
++++ b/rtl/soc/soc_address_map.sv
+@@ -3,6 +3,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ module soc_address_map #(
++    parameter bit SECOND_PSRAM = 1,
++    parameter bit BOOT_NOR = 1,
+     parameter logic [31:0] UART_BASE     = 32'h1000_0000, // 32 B aligned
+     parameter logic [31:0] MTIMECMP_BASE = 32'h0200_4000, // 8 B aligned
+     parameter logic [31:0] MTIME_BASE    = 32'h0200_bff8, // 8 B aligned
+@@ -34,9 +36,10 @@
+   assign timer_select_o = machine_access &&
+       (paddr_i[31:3] == MTIMECMP_BASE[31:3] || paddr_i[31:3] == MTIME_BASE[31:3]);
+ 
+-  wire ram_window = paddr_i[31:24] == RAM_BASE[31:24];
+-  wire xip_overlay = !machine_mode_i && ram_window && paddr_i[23:20] == 0;
+-  wire in_nor_range = paddr_i[31:23] == NOR_BASE[31:23];
++  wire ram_window = paddr_i[31:24] == RAM_BASE[31:24] &&
++                    (SECOND_PSRAM || paddr_i[23] == RAM_BASE[23]);
++  wire xip_overlay = BOOT_NOR && !machine_mode_i && ram_window && paddr_i[23:20] == 0;
++  wire in_nor_range = BOOT_NOR && paddr_i[31:23] == NOR_BASE[31:23];
+ 
+   wire romfs_data_access = !fetch_i && paddr_i[22] && !(&paddr_i[21:20]);
+   wire nor_window = in_nor_range && (machine_mode_i || romfs_data_access);
+@@ -47,7 +50,8 @@
+   wire nor_chip = (NOR_BASE[31] != RAM_BASE[31])
+       ? (paddr_i[31] == NOR_BASE[31]) : in_nor_range;
+   wire chip_addr_bit23 = paddr_i[23] ^ (in_nor_range && NOR_BASE[23]);
+-  assign chip_addr_o = {xip_overlay || nor_chip, chip_addr_bit23, paddr_i[22:0]};
++  assign chip_addr_o = {BOOT_NOR && (xip_overlay || nor_chip),
++                       SECOND_PSRAM && chip_addr_bit23, paddr_i[22:0]};
+   wire mapped_memory = nor_select_o || (ram_window && !xip_overlay);
+   assign cache_select_o = valid_i && mapped_memory;
+   assign access_fault_o = valid_i && !(mapped_memory || uart_select_o || timer_select_o);

@@ -10,6 +10,16 @@ BOARD := tangnano1k
 EXAMPLE ?= blink
 EXAMPLE_DIR := examples/$(EXAMPLE)
 
+ifeq ($(EXAMPLE),kianv_angstrom)
+KIANV_GOALS := all sim detect load smoke load-smoke image sim-linux
+.PHONY: $(KIANV_GOALS) kianv
+$(KIANV_GOALS): kianv
+
+# Share one make graph so parallel goals prepare the upstream tree once.
+kianv:
+	$(MAKE) -C $(EXAMPLE_DIR) $(or $(filter $(KIANV_GOALS),$(MAKECMDGOALS)),all)
+else
+
 TOP := $(EXAMPLE)
 RTL := $(wildcard $(EXAMPLE_DIR)/rtl/*.v)
 CST := $(EXAMPLE_DIR)/constraints/tangnano1k.cst
@@ -53,3 +63,5 @@ detect:
 
 load: $(BITSTREAM)
 	openFPGALoader --board $(BOARD) --write-sram "$<"
+
+endif
