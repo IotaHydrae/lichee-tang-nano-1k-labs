@@ -24,3 +24,10 @@ make load
 These commands simulate the blink example, detect the board and load the bitstream into FPGA SRAM. The red LED toggles every half second.
 
 这三条命令依次仿真闪灯例程、检测开发板、将位流临时加载到 FPGA。红灯每半秒切换一次亮灭状态。
+
+For USB permission errors, follow the udev setup. 如果 USB 设备权限不足，按指南配置 udev。[openFPGALoader USB setup / USB 权限配置](https://trabucayre.github.io/openFPGALoader/guide/install.html#udev-rules)
+
+## More examples / 更多例程
+
+- Test the PSRAM soldered to U6. 测试加焊在 U6 的 PSRAM。[PSRAM self-test / PSRAM 自检](examples/psram_test/README.md)
+- Boot Linux 7.4.0 from an 8 MiB U6 PSRAM chip over USB. 通过 USB 把镜像写入 U6 的 8 MiB PSRAM，再启动 Linux 7.4.0。[KianV Linux / KianV Linux 启动](examples/kianv_angstrom/README.md)
