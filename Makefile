@@ -17,6 +17,12 @@ TESTBENCH := $(EXAMPLE_DIR)/sim/$(TOP)_tb.v
 BUILD := build
 BITSTREAM := $(BUILD)/$(TOP).fs
 
+ifeq ($(EXAMPLE),psram_test)
+# U6's SCK is on pin 6, which is also the FPGA's SSPI configuration clock.
+NEXTPNR_OPTIONS := --vopt sspi_as_gpio
+PACK_OPTIONS := --sspi_as_gpio
+endif
+
 .PHONY: all sim detect load
 
 all: $(BITSTREAM)
@@ -30,11 +36,11 @@ $(BUILD)/$(TOP)-synth.json: $(RTL) Makefile | $(BUILD)
 
 $(BUILD)/$(TOP)-routed.json: $(BUILD)/$(TOP)-synth.json $(CST) Makefile
 	nextpnr-himbaechel -q -l "$(BUILD)/$(TOP)-pnr.log" \
-	    --device $(DEVICE) --freq 27 --vopt cst=$(CST) \
+	    --device $(DEVICE) --freq 27 --vopt cst=$(CST) $(NEXTPNR_OPTIONS) \
 	    --json "$<" --write "$@" --report "$(BUILD)/$(TOP)-timing.json"
 
 $(BITSTREAM): $(BUILD)/$(TOP)-routed.json Makefile
-	gowin_pack -d $(FAMILY) -o "$@" "$<"
+	gowin_pack -d $(FAMILY) $(PACK_OPTIONS) -o "$@" "$<"
 
 $(BUILD)/$(TOP)_tb.vvp: $(RTL) $(TESTBENCH) Makefile | $(BUILD)
 	iverilog -g2012 -Wall -s $(TOP)_tb -o "$@" $(RTL) $(TESTBENCH)
